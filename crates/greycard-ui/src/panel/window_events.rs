@@ -145,9 +145,52 @@ impl Pointer {
     }
 }
 
+/// The environment variable overriding integrated client-side window
+/// decorations: `0` / `false` disables them, `1` / `true` enables them.
+const CSD_ENV: &str = "GREYCARD_CSD";
+
+/// Whether integrated client-side window decorations (no separate OS/winit
+/// titlebar, controls folded into the top bar) are active for this launch:
+/// off for headless captures, else `GREYCARD_CSD` when set, defaulting to
+/// enabled on Linux.
+pub(crate) fn integrated_chrome_enabled(capture: bool) -> bool {
+    integrated_chrome_in(
+        capture,
+        cfg!(target_os = "linux"),
+        std::env::var(CSD_ENV).ok().as_deref(),
+    )
+}
+
+fn integrated_chrome_in(capture: bool, default_on: bool, env: Option<&str>) -> bool {
+    if capture {
+        return false;
+    }
+    match env.map(str::trim) {
+        Some("0" | "false" | "FALSE" | "no" | "NO" | "off" | "OFF") => false,
+        Some("1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON") => true,
+        _ => default_on,
+    }
+}
+
+/// Maps the Slint resize-edge code (`0..=7`) to winit's `ResizeDirection`.
+fn resize_direction(code: i32) -> Option<slint::winit_030::winit::window::ResizeDirection> {
+    use slint::winit_030::winit::window::ResizeDirection as D;
+    Some(match code {
+        0 => D::North,
+        1 => D::South,
+        2 => D::West,
+        3 => D::East,
+        4 => D::NorthWest,
+        5 => D::NorthEast,
+        6 => D::SouthWest,
+        7 => D::SouthEast,
+        _ => return None,
+    })
+}
+
 /// Installs the winit window-event hook for mouse side buttons, filmstrip
-/// pointer tracking, and pausing redraws while minimized. No-op on other
-/// backends.
+/// pointer tracking, integrated window chrome controls, and pausing
+/// redraws while minimized. No-op on other backends.
 pub(crate) fn install(app: &App) {
     use slint::winit_030::WinitWindowAccessor;
     let weak = app.as_weak();
@@ -157,6 +200,15 @@ pub(crate) fn install(app: &App) {
     app.window().on_winit_window_event(move |window, event| {
         let redraw = matches!(event, WindowEvent::RedrawRequested);
         let frame = held.event(redraw, || minimized(window));
+        if matches!(event, WindowEvent::Resized(_))
+            && let Some(app) = weak.upgrade()
+            && app.get_integrated_chrome()
+            && let Some(maximized) =
+                window.with_winit_window(|w| w.is_maximized() || w.fullscreen().is_some())
+            && app.get_window_maximized() != maximized
+        {
+            app.set_window_maximized(maximized);
+        }
         if let Some(app) = weak.upgrade()
             && let Some(over) = pointer.event(&app, window, event)
         {
@@ -186,6 +238,63 @@ pub(crate) fn install(app: &App) {
             }
         }
     });
+    // Integrated header bar controls (no-ops when no winit window exists).
+    {
+        let weak = app.as_weak();
+        app.on_window_drag(move || {
+            if let Some(app) = weak.upgrade() {
+                app.window().with_winit_window(|w| {
+                    let _ = w.drag_window();
+                });
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        app.on_window_minimize(move || {
+            if let Some(app) = weak.upgrade() {
+                app.window().with_winit_window(|w| {
+                    w.set_minimized(true);
+                });
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        app.on_window_maximize_toggle(move || {
+            if let Some(app) = weak.upgrade()
+                && let Some(next) = app.window().with_winit_window(|w| {
+                    let next = !w.is_maximized();
+                    w.set_maximized(next);
+                    next
+                })
+            {
+                app.set_window_maximized(next);
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        app.on_window_menu(move |x, y| {
+            if let Some(app) = weak.upgrade() {
+                app.window().with_winit_window(|w| {
+                    w.show_window_menu(slint::winit_030::winit::dpi::LogicalPosition::new(x, y));
+                });
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        app.on_window_resize(move |code| {
+            if let Some(dir) = resize_direction(code)
+                && let Some(app) = weak.upgrade()
+            {
+                app.window().with_winit_window(|w| {
+                    let _ = w.drag_resize_window(dir);
+                });
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -296,5 +405,31 @@ mod tests {
         let app = crate::testing::window(1);
         assert_eq!(minimized(app.window()), None);
         assert!(draws(minimized(app.window())));
+    }
+
+    #[test]
+    fn integrated_chrome_honors_capture_and_env() {
+        assert!(!integrated_chrome_in(true, true, Some("1")));
+        assert!(integrated_chrome_in(false, true, None));
+        assert!(!integrated_chrome_in(false, false, None));
+        assert!(!integrated_chrome_in(false, true, Some("0")));
+        assert!(!integrated_chrome_in(false, true, Some("false")));
+        assert!(integrated_chrome_in(false, false, Some("1")));
+        assert!(integrated_chrome_in(false, false, Some("true")));
+    }
+
+    #[test]
+    fn resize_direction_maps_all_eight_edges_and_corners() {
+        use slint::winit_030::winit::window::ResizeDirection as D;
+        assert_eq!(resize_direction(0), Some(D::North));
+        assert_eq!(resize_direction(1), Some(D::South));
+        assert_eq!(resize_direction(2), Some(D::West));
+        assert_eq!(resize_direction(3), Some(D::East));
+        assert_eq!(resize_direction(4), Some(D::NorthWest));
+        assert_eq!(resize_direction(5), Some(D::NorthEast));
+        assert_eq!(resize_direction(6), Some(D::SouthWest));
+        assert_eq!(resize_direction(7), Some(D::SouthEast));
+        assert_eq!(resize_direction(-1), None);
+        assert_eq!(resize_direction(8), None);
     }
 }

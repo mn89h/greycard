@@ -468,6 +468,9 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
         tracing::warn!("the window's app id was not set: {e}");
     }
     let app = App::new()?;
+    if crate::panel::window_events::integrated_chrome_enabled(capture) {
+        app.set_integrated_chrome(true);
+    }
     crate::panel::wire_globals(&app);
     // The language, now that a component exists and before the window
     // shows.

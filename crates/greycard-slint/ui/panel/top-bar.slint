@@ -81,6 +81,98 @@ component JobsButton inherits Rectangle {
     }
 }
 
+// A window control button (minimize, maximize/restore, close) drawn in
+// the top bar when integrated client-side decorations are active.
+component WindowButton inherits Rectangle {
+    in property <string> label;
+    in property <string> kind;
+    in property <bool> maximized: false;
+    callback clicked();
+    width: Theme.strip-button;
+    height: Theme.strip-button;
+    border-radius: Theme.radius-md;
+    property <bool> danger: root.kind == "close";
+    property <color> ink: (root.danger && ta.has-hover) ? Theme.over-text
+        : ta.has-hover ? Theme.text : Theme.text-secondary;
+    background: !ta.has-hover ? transparent
+        : root.danger ? Theme.warn-red : Theme.hover;
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    if root.kind == "minimize": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 + 3px;
+        width: 10px;
+        height: 1.5px;
+        background: root.ink;
+    }
+    if root.kind == "maximize" && !root.maximized: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 10px;
+        height: 10px;
+        border-width: 1.5px;
+        border-color: root.ink;
+        border-radius: 1.5px;
+        background: transparent;
+    }
+    if root.kind == "maximize" && root.maximized: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 11px;
+        height: 11px;
+        background: transparent;
+        Rectangle {
+            x: 3px;
+            y: 0px;
+            width: 8px;
+            height: 8px;
+            border-width: 1.4px;
+            border-color: root.ink;
+            border-radius: 1.5px;
+            background: transparent;
+        }
+        Rectangle {
+            x: 0px;
+            y: 3px;
+            width: 8px;
+            height: 8px;
+            border-width: 1.4px;
+            border-color: root.ink;
+            border-radius: 1.5px;
+            background: ta.has-hover ? Theme.hover : Theme.base;
+        }
+    }
+    if root.kind == "close": Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 15px;
+        height: 15px;
+        source: @image-url("../icons/x.svg");
+        colorize: root.ink;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.dismissed = true;
+            root.clicked();
+        }
+        changed has-hover => { if (!self.has-hover) { root.dismissed = false; } }
+    }
+    property <bool> dismissed: false;
+    StripCard {
+        label: root.label;
+        hovered: ta.has-hover;
+        dismissed: root.dismissed;
+        below: true;
+        anchor-w: root.width;
+        anchor-h: root.height;
+    }
+}
+
 export component TopBar inherits Rectangle {
     /// The jobs list, its count running, a failure among it, and the
     /// share of the running work done (-1 for none).
@@ -172,11 +264,71 @@ export component TopBar inherits Rectangle {
     /// Attempt to Re-Enable GPU (`gpu_lost::offer_gpu_again`).
     callback gpu-again();
     callback gpu-banner-dismissed();
+    /// Integrated client-side window decorations: drag/double-click on
+    /// empty bar space and minimize/maximize/close controls on the right.
+    in property <bool> integrated-chrome: false;
+    in property <bool> window-maximized: false;
+    callback window-drag();
+    callback window-minimize();
+    callback window-maximize-toggle();
+    callback window-close();
+    callback window-menu(length, length);
 
     background: Theme.base;
     accessible-role: groupbox;
     // Top bar landmark for screen readers
     accessible-label: @tr("Top bar");
+    // Background drag/double-click/context-menu surface under the bar's
+    // controls when integrated window chrome is active. Drag starts after
+    // a small movement threshold so double-click to maximize is never
+    // swallowed by a Wayland compositor move grab.
+    if root.integrated-chrome: drag-area := TouchArea {
+        property <bool> drag-armed: false;
+        property <length> press-x: 0px;
+        property <length> press-y: 0px;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                self.drag-armed = true;
+                self.press-x = self.mouse-x;
+                self.press-y = self.mouse-y;
+            } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                self.drag-armed = false;
+                root.window-menu(self.mouse-x, self.mouse-y);
+            } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                self.drag-armed = false;
+            }
+        }
+        moved => {
+            if (self.drag-armed && (abs(self.mouse-x - self.press-x) >= 4px || abs(self.mouse-y - self.press-y) >= 4px)) {
+                self.drag-armed = false;
+                root.window-drag();
+            }
+        }
+        double-clicked => {
+            self.drag-armed = false;
+            root.window-maximize-toggle();
+        }
+    }
+    if root.integrated-chrome: HorizontalLayout {
+        x: (Theme.sidebar-strip - 16px) / 2;
+        y: 0;
+        height: parent.height;
+        width: self.preferred-width;
+        spacing: Theme.space-2;
+        Image {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            source: @image-url("../../../../assets/icon/greycard.svg");
+        }
+        Text {
+            text: "greycard";
+            font-size: Theme.font-sm;
+            font-weight: Theme.weight-medium;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
     Rectangle {
         y: parent.height - 1px;
         height: 1px;
@@ -267,6 +419,37 @@ export component TopBar inherits Rectangle {
                 root.help-opened();
                 help-menu.open(0, 0);
             }
+        }
+        if root.integrated-chrome: Rectangle {
+            width: Theme.space-2 * 2 + 1px;
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 1px;
+                height: 16px;
+                background: Theme.border;
+            }
+        }
+        if root.integrated-chrome: WindowButton {
+            y: (parent.height - self.height) / 2;
+            kind: "minimize";
+            // Top bar window control: minimizes the window
+            label: @tr("Minimize");
+            clicked => { root.window-minimize(); }
+        }
+        if root.integrated-chrome: WindowButton {
+            y: (parent.height - self.height) / 2;
+            kind: "maximize";
+            maximized: root.window-maximized;
+            // Top bar window control: maximizes or restores the window
+            label: root.window-maximized ? @tr("Restore") : @tr("Maximize");
+            clicked => { root.window-maximize-toggle(); }
+        }
+        if root.integrated-chrome: WindowButton {
+            y: (parent.height - self.height) / 2;
+            kind: "close";
+            // Top bar window control: closes the window
+            label: @tr("Close");
+            clicked => { root.window-close(); }
         }
     }
     // A lost GPU put the ops on the CPU: said in the middle of the

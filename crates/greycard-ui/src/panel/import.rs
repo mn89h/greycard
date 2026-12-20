@@ -1253,6 +1253,22 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
     {
         let state = state.clone();
         let weak = app.as_weak();
+        app.on_window_close(move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let mut st = state.borrow_mut();
+            if close_asked(&mut st, &app) || crate::panel::move_frames::close_asked(&mut st, &app) {
+                return;
+            }
+            drop(st);
+            crate::window_fit::kept::close_requested();
+            let _ = app.hide();
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = app.as_weak();
         app.on_import_asked(move || {
             let app = weak.unwrap();
             ask(&mut state.borrow_mut(), &app);
